@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-set -xe
+set -euo pipefail
 
-# Installs all extensions available on the extension distributor: https://www.mediawiki.org/wiki/Special:ExtensionDistributor
+# Installs all extensions available on the extension distributor: https://extdist.wmflabs.org/dist/extensions/
+# Fetches the directory listing directly because Special:ExtensionDistributor omits EOL release links.
 
-MEDIAWIKI_RELEASE="REL$(echo $MEDIAWIKI_MAJOR_VERSION | tr . _)"
+MEDIAWIKI_RELEASE="REL$(echo "$MEDIAWIKI_MAJOR_VERSION" | tr . _)"
+EXTDIST_BASE_URL="https://extdist.wmflabs.org/dist/extensions"
+CURL_OPTS=(-fsSL --retry 3 --retry-delay 2 --max-time 60 -A "metakgp-wiki-build/1.0")
 
 declare -a extension_names=( \
     CommonsMetadata \
@@ -16,47 +19,25 @@ declare -a extension_names=( \
     googleAnalytics \
 )
 
-function fetch_extension_url() {
-    url_page=$(curl -s "https://www.mediawiki.org/wiki/Special:ExtensionDistributor?extdistname=$1&extdistversion=$2")
-
-    if [[ "$!" != "0" ]];
-    then
-        tarball_url=$(echo $url_page | grep -oP 'https://extdist.wmflabs.org/dist/extensions/.*?.tar.gz' | head -1)
-
-        if [[ "$tarball_url" == "" ]];
-        then
-            echo "No tarball URL found in extension download page. Retrying in 1s." >&2
-
-            sleep 1
-            fetch_extension_url "$@"
-        else
-            echo $tarball_url
-        fi
-    else
-        echo "Extension version page download failed. Retrying in 1s." >&2
-        sleep 1
-
-        fetch_extension_url "$@"
-    fi
-}
-
-function fetch_skin_url() {
-    curl -s "https://www.mediawiki.org/wiki/Special:SkinDistributor?extdistname=$1&extdistversion=$2" \
-        | grep -oP 'https://extdist.wmflabs.org/dist/skins/.*?.tar.gz' \
-        | head -1
-}
-
 pushd /tmp
+index_file=$(mktemp)
+trap 'rm -f "$index_file"' EXIT
+
+echo "Fetching extension index from ${EXTDIST_BASE_URL}/"
+curl "${CURL_OPTS[@]}" "${EXTDIST_BASE_URL}/" -o "$index_file"
+
 for extension_name in "${extension_names[@]}"; do
-    version=$MEDIAWIKI_RELEASE
-    versioned_extension_url=$(fetch_extension_url $extension_name $version)
-    versioned_extension_name=$(echo $versioned_extension_url | awk -F"/" '{print $(NF)}')
+    tarball_name=$(grep -oE "href=\"${extension_name}-${MEDIAWIKI_RELEASE}-[0-9a-f]+\.tar\.gz\"" "$index_file" | head -n 1 | cut -d'"' -f2 || true)
 
-    curl -qO $versioned_extension_url
-    tar -xzf "$versioned_extension_name"
-    mv $extension_name /srv/mediawiki/extensions/
+    if [[ -z "$tarball_name" ]]; then
+        echo "ERROR: No ${MEDIAWIKI_RELEASE} tarball found for ${extension_name} at ${EXTDIST_BASE_URL}/" >&2
+        exit 1
+    fi
 
-    echo "Waiting 2s to prevent rate limiting."
-    sleep 2
+    echo "Downloading ${tarball_name}..."
+    curl "${CURL_OPTS[@]}" --max-time 120 -O "${EXTDIST_BASE_URL}/${tarball_name}"
+    tar -xzf "$tarball_name"
+    mv "$extension_name" /srv/mediawiki/extensions/
+    rm -f "$tarball_name"
 done
 popd
