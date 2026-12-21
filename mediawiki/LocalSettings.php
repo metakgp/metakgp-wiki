@@ -240,8 +240,8 @@ $wgGroupPermissions['no-captcha']['skipcaptcha'] = true;
 # 20 wrong captchas allowed every 10 minutes per IP
 $wgRateLimits['badcaptcha']['ip'] = array(20, 10 * 60);
 
-$wgJobRunRate = 1;
-$wgRunJobsAsync = true;
+$wgJobRunRate = 0;
+$wgRunJobsAsync = false;
 
 $wgUseFileCache = true;
 $wgFileCacheDirectory = "$IP/images/cache";
